@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Multiplayer Coin Collector</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: Arial, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    }
+
+    .container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+    }
+
+    h1 {
+      color: white;
+      font-size: 2.5em;
+      text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+    }
+
+    .game-wrapper {
+      display: flex;
+      gap: 20px;
+      background: rgba(255, 255, 255, 0.1);
+      padding: 20px;
+      border-radius: 10px;
+      backdrop-filter: blur(10px);
+    }
+
+    .game-section {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    canvas {
+      border: 3px solid white;
+      background-color: #1a1a2e;
+      cursor: none;
+      box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.37);
+      border-radius: 8px;
+    }
+
+    .info {
+      color: white;
+      text-align: center;
+      font-weight: bold;
+      min-width: 200px;
+    }
+
+    .score {
+      font-size: 1.2em;
+      color: #ffd700;
+    }
+
+    .status {
+      font-size: 0.9em;
+      color: #a0a0a0;
+      margin-top: 5px;
+    }
+
+    .controls {
+      color: white;
+      text-align: center;
+      margin-top: 20px;
+      font-size: 0.9em;
+    }
+
+    .lobby {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.9);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-direction: column;
+      gap: 20px;
+      z-index: 1000;
+    }
+
+    .lobby.hidden {
+      display: none;
+    }
+
+    .lobby h2 {
+      color: white;
+      font-size: 2em;
+    }
+
+    .lobby input {
+      padding: 10px 20px;
+      font-size: 1em;
+      border: none;
+      border-radius: 5px;
+      width: 200px;
+    }
+
+    .lobby button {
+      padding: 10px 30px;
+      font-size: 1em;
+      background: #667eea;
+      color: white;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background 0.3s;
+    }
+
+    .lobby button:hover {
+      background: #764ba2;
+    }
+
+    .lobby-status {
+      color: white;
+      font-size: 1.2em;
+    }
+  </style>
+</head>
+<body>
+  <div class="lobby" id="lobby">
+    <h2>Multiplayer Coin Collector</h2>
+    <input type="text" id="playerName" placeholder="Enter your name" value="Player">
+    <button onclick="joinGame()">Join Game</button>
+    <p class="lobby-status" id="lobbyStatus">Connecting to server...</p>
+  </div>
+
+  <div class="container">
+    <h1>🎮 Multiplayer Coin Collector 🎮</h1>
+    
+    <div class="game-wrapper">
+      <div class="game-section">
+        <h3 style="color: white;">Your Game</h3>
+        <canvas id="canvas" width="800" height="600"></canvas>
+        <div class="info">
+          <div class="score">Score: <span id="score">0</span></div>
+          <div class="status" id="status">Waiting for players...</div>
+        </div>
+      </div>
+
+      <div class="game-section">
+        <h3 style="color: white;">Remote Player</h3>
+        <canvas id="remoteCanvas" width="800" height="600"></canvas>
+        <div class="info">
+          <div class="score">Remote Score: <span id="remoteScore">0</span></div>
+          <div class="status" id="remoteStatus">Waiting...</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <p>Use <strong>Arrow Keys</strong> or <strong>WASD</strong> to move</p>
+      <p>Collect coins to increase your score!</p>
+      <p>⚠️ Game simulates 200ms latency for network realism</p>
+    </div>
+  </div>
+
+  <script>
+    // Game Configuration
+    const GAME_WIDTH = 800;
+    const GAME_HEIGHT = 600;
+    const PLAYER_SIZE = 30;
+    const COIN_SIZE = 15;
+
+    // Canvas and Context
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const remoteCanvas = document.getElementById('remoteCanvas');
+    const remoteCtx = remoteCanvas.getContext('2d');
+
+    // Game State
+    let clientId = null;
+    let playerName = 'Player';
+    let localPlayer = null;
+    let remotePlayers = {};
+    let coins = [];
+    let gameStarted = false;
+
+    // Input State
+    const inputState = {
+      up: false,
+      down: false,
+      left: false,
+      right: false,
+    };
+
+    // Interpolation state for remote players
+    const interpolation = {};
+
+    // WebSocket Connection
+    let ws = null;
+
+    function connectWebSocket() {
+      ws = new WebSocket("ws://localhost:8080"); // ✅ FORCE correct port
+
+      ws.onopen = () => {
+        console.log("Connected to server");
+        document.getElementById('lobbyStatus').textContent =
+          'Connected! Enter your name and join.';
+      };
+
+      ws.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+
+        if (message.type === 'clientId') {
+          clientId = message.clientId;
+          console.log('Client ID:', clientId);
+        }
+        else if (message.type === 'gameState') {
+          handleGameStateUpdate(message);
+        }
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+        document.getElementById('lobbyStatus').textContent =
+          'Connection error!';
+      };
+
+      ws.onclose = () => {
+        document.getElementById('lobbyStatus').textContent =
+          'Disconnected from server.';
+      };
+    }
+
+
+    function joinGame() {
+      playerName = document.getElementById('playerName').value || 'Player';
+      
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'joinGame',
+          playerName,
+        }));
+
+        document.getElementById('lobby').classList.add('hidden');
+        document.getElementById('status').textContent = 'Waiting for another player...';
+      }
+    }
+
+    function handleGameStateUpdate(message) {
+      const { players, coins: serverCoins, timestamp } = message;
+
+      // Update local player
+      if (players[clientId]) {
+        localPlayer = { ...players[clientId] };
+        document.getElementById('score').textContent = localPlayer.score;
+        document.getElementById('status').textContent = gameStarted ? 'Playing!' : 'Waiting...';
+      }
+
+      // Update remote players with interpolation
+      Object.keys(players).forEach((playerId) => {
+        if (playerId !== clientId) {
+          const player = players[playerId];
+
+          if (!interpolation[playerId]) {
+            interpolation[playerId] = {
+              prevX: player.x,
+              prevY: player.y,
+              currX: player.x,
+              currY: player.y,
+              timestamp,
+            };
+          } else {
+            interpolation[playerId].prevX = interpolation[playerId].currX;
+            interpolation[playerId].prevY = interpolation[playerId].currY;
+            interpolation[playerId].currX = player.x;
+            interpolation[playerId].currY = player.y;
+            interpolation[playerId].timestamp = timestamp;
+          }
+
+          remotePlayers[playerId] = player;
+          document.getElementById('remoteScore').textContent = player.score;
+          document.getElementById('remoteStatus').textContent = `${player.name}`;
+        }
+      });
+
+      coins = serverCoins || [];
+
+      if (Object.keys(players).length >= 2) {
+        gameStarted = true;
+      }
+    }
+
+    function getInterpolatedPosition(playerId) {
+      if (!interpolation[playerId]) {
+        const player = remotePlayers[playerId];
+        return { x: player.x, y: player.y };
+      }
+
+      const interp = interpolation[playerId];
+      // Simple linear interpolation
+      const t = 0.7; // Interpolation factor (adjust for smoothness)
+      return {
+        x: interp.prevX + (interp.currX - interp.prevX) * t,
+        y: interp.prevY + (interp.currY - interp.prevY) * t,
+      };
+    }
+
+    function sendInput() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'input',
+          up: inputState.up,
+          down: inputState.down,
+          left: inputState.left,
+          right: inputState.right,
+        }));
+      }
+    }
+
+    // Input Handlers
+    document.addEventListener('keydown', (e) => {
+      const key = e.key.toLowerCase();
+      if (key === 'arrowup' || key === 'w') inputState.up = true;
+      if (key === 'arrowdown' || key === 's') inputState.down = true;
+      if (key === 'arrowleft' || key === 'a') inputState.left = true;
+      if (key === 'arrowright' || key === 'd') inputState.right = true;
+    });
+
+    document.addEventListener('keyup', (e) => {
+      const key = e.key.toLowerCase();
+      if (key === 'arrowup' || key === 'w') inputState.up = false;
+      if (key === 'arrowdown' || key === 's') inputState.down = false;
+      if (key === 'arrowleft' || key === 'a') inputState.left = false;
+      if (key === 'arrowright' || key === 'd') inputState.right = false;
+    });
+
+    function drawGame(canvas, ctx, isLocal) {
+      ctx.fillStyle = '#1a1a2e';
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      // Draw grid
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= GAME_WIDTH; i += 50) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, GAME_HEIGHT);
+        ctx.stroke();
+      }
+      for (let i = 0; i <= GAME_HEIGHT; i += 50) {
+        ctx.beginPath();
+        ctx.moveTo(0, i);
+        ctx.lineTo(GAME_WIDTH, i);
+        ctx.stroke();
+      }
+
+      // Draw coins
+      coins.forEach((coin) => {
+        ctx.fillStyle = '#FFD700';
+        ctx.beginPath();
+        ctx.arc(coin.x + COIN_SIZE / 2, coin.y + COIN_SIZE / 2, COIN_SIZE / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FFA500';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+
+      // Draw local player
+      if (isLocal && localPlayer) {
+        ctx.fillStyle = '#00FF00';
+        ctx.fillRect(localPlayer.x, localPlayer.y, PLAYER_SIZE, PLAYER_SIZE);
+        ctx.strokeStyle = '#00CC00';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(localPlayer.x, localPlayer.y, PLAYER_SIZE, PLAYER_SIZE);
+
+        // Draw name
+        ctx.fillStyle = '#00FF00';
+        ctx.font = 'bold 12px Arial';
+        ctx.fillText(playerName, localPlayer.x - 20, localPlayer.y - 10);
+      } else if (!isLocal) {
+        // Draw remote players
+        Object.keys(remotePlayers).forEach((playerId) => {
+          const pos = getInterpolatedPosition(playerId);
+          ctx.fillStyle = '#FF6B6B';
+          ctx.fillRect(pos.x, pos.y, PLAYER_SIZE, PLAYER_SIZE);
+          ctx.strokeStyle = '#FF0000';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(pos.x, pos.y, PLAYER_SIZE, PLAYER_SIZE);
+
+          // Draw name
+          ctx.fillStyle = '#FF6B6B';
+          ctx.font = 'bold 12px Arial';
+          ctx.fillText(remotePlayers[playerId].name, pos.x - 20, pos.y - 10);
+        });
+      }
+    }
+
+    function gameLoop() {
+      // Draw local player canvas
+      drawGame(canvas, ctx, true);
+
+      // Draw remote player canvas
+      drawGame(remoteCanvas, remoteCtx, false);
+
+      // Send input every frame
+      sendInput();
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    // Initialize
+    connectWebSocket();
+    gameLoop();
+  </script>
+</body>
+</html>
